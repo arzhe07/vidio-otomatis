@@ -1,0 +1,29 @@
+name: Render Video Shorts
+
+on:
+  workflow_dispatch:
+    inputs:
+      topik:
+        description: 'Topik Video'
+        required: true
+        default: 'Fakta unik luar angkasa'
+
+jobs:
+  build-video:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg imagemagick
+          sudo sed -i 's/rights="none" pattern="@\*"/rights="read|write" pattern="@*"/' /etc/ImageMagick-6/policy.xml
+          pip install edge-tts requests moviepy==1.0.3 openai-whisper google-genai
+      - env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TOPIK_VIDEO: ${{ github.event.inputs.topik }}
+        run: python main.py
