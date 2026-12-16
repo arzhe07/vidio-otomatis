@@ -1,4 +1,4 @@
-import os, json, asyncio, requests, edge_tts, whisper
+import os, json, time, asyncio, requests, edge_tts, whisper
 from google import genai
 from moviepy.editor import (
     ImageClip, AudioFileClip, CompositeVideoClip,
@@ -32,9 +32,17 @@ def buat_naskah(topik):
       {{"narasi": "Teks kalimat pertama...", "visual": "3D stylized Pixar animation of an airplane in bright sky, vibrant lighting, vertical 9:16, no text"}}
     ]
     """
-    resp = client.models.generate_content(model="gemini-3.5-flash-lite", contents=prompt)
-    teks_bersih = resp.text.strip().removeprefix("```json").removesuffix("```").strip()
-    return json.loads(teks_bersih)
+    daftar_model = ["gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    for percobaan in range(6):
+        model_aktif = daftar_model[percobaan % len(daftar_model)]
+        try:
+            resp = client.models.generate_content(model=model_aktif, contents=prompt)
+            teks_bersih = resp.text.strip().removeprefix("```json").removesuffix("```").strip()
+            return json.loads(teks_bersih)
+        except Exception as e:
+            print(f"Percobaan {percobaan+1} ({model_aktif}) gagal: {e}. Mencoba ulang dalam 10 detik...")
+            time.sleep(10)
+    raise RuntimeError("Semua model Gemini sedang penuh setelah 6 kali percobaan.")
 
 async def buat_suara(teks, output_path):
     communicate = edge_tts.Communicate(teks, "id-ID-ArdiNeural", rate="+7%")
@@ -44,9 +52,16 @@ def unduh_gambar(prompt_visual, output_path, seed):
     style = ", 3D animation style, cinematic lighting, vibrant colors, high detail, vertical 9:16, no text, no watermark"
     full_prompt = requests.utils.quote(prompt_visual + style)
     url = f"https://image.pollinations.ai/prompt/{full_prompt}?width=1080&height=1920&seed={seed}&nologo=true"
-    r = requests.get(url, timeout=60)
-    with open(output_path, "wb") as f:
-        f.write(r.content)
+    for _ in range(3):
+        try:
+            r = requests.get(url, timeout=60)
+            if r.status_code == 200 and len(r.content) > 1000:
+                with open(output_path, "wb") as f:
+                    f.write(r.content)
+                return
+        except Exception:
+            pass
+        time.sleep(5)
 
 async def proses_utama():
     kirim_pesan_tg(f"⏳ Sedang membuat video 1 menit untuk topik:\n{TOPIK}\n\nTunggu sekitar 3-4 menit...")
