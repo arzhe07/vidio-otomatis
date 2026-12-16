@@ -1,5 +1,8 @@
 import os, json, time, asyncio, requests, edge_tts, whisper
 from PIL import Image, ImageDraw
+if not hasattr(Image, "ANTIALIAS"):
+    Image.ANTIALIAS = Image.Resampling.LANCZOS
+
 from google import genai
 from moviepy.editor import (
     ImageClip, AudioFileClip, CompositeVideoClip,
@@ -72,7 +75,6 @@ def ambil_visual(keyword, output_path, indeks):
                 if img_data.status_code == 200 and len(img_data.content) > 5000:
                     with open(output_path, "wb") as f:
                         f.write(img_data.content)
-                    # Resize & crop pas 1080x1920 agar rapi
                     im = Image.open(output_path).convert("RGB")
                     rasio = max(1080 / im.width, 1920 / im.height)
                     im = im.resize((int(im.width * rasio), int(im.height * rasio)))
