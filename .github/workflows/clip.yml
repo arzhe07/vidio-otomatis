@@ -8,22 +8,22 @@ on:
         required: true
         type: string
       start:
-        description: "Waktu Mulai (opsional, misal 00:15)"
+        description: "Waktu Mulai (opsional, kosong = auto-clip)"
         required: false
         default: ""
         type: string
       end:
-        description: "Waktu Selesai (opsional, misal 00:45)"
+        description: "Waktu Selesai (opsional, kosong = auto-clip)"
         required: false
         default: ""
         type: string
       title:
-        description: "Judul Kecil di Atas Video (opsional)"
+        description: "Judul Hook (opsional, kosong = auto-hook AI)"
         required: false
         default: ""
         type: string
       lang:
-        description: "Bahasa Asli (kosongkan = auto, atau en/ko/ja)"
+        description: "Bahasa Asli (kosong = auto, atau en/ko/ja)"
         required: false
         default: ""
         type: string
@@ -45,10 +45,10 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install FFmpeg & Font
+      - name: Install FFmpeg, Font & NodeJS
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-dejavu-core
+          sudo apt-get install -y ffmpeg fonts-dejavu-core nodejs
 
       - name: Cache Faster-Whisper Models
         uses: actions/cache@v4
@@ -66,7 +66,11 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TG_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TG_CHAT }}
+          YT_COOKIES: ${{ secrets.YT_COOKIES }}
         run: |
+          if [ -n "$YT_COOKIES" ]; then
+            echo "$YT_COOKIES" > cookies.txt
+          fi
           FLIP_FLAG=""
           if [ "${{ inputs.flip }}" = "true" ]; then
             FLIP_FLAG="--flip"
