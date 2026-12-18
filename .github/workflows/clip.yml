@@ -1,0 +1,89 @@
+name: Auto Music Quote Clip
+
+on:
+  workflow_dispatch:
+    inputs:
+      url:
+        description: "Link Video Sumber (YouTube / TikTok / IG)"
+        required: true
+        type: string
+      start:
+        description: "Waktu Mulai (opsional, misal 00:15)"
+        required: false
+        default: ""
+        type: string
+      end:
+        description: "Waktu Selesai (opsional, misal 00:45)"
+        required: false
+        default: ""
+        type: string
+      title:
+        description: "Judul Kecil di Atas Video (opsional)"
+        required: false
+        default: ""
+        type: string
+      lang:
+        description: "Bahasa Asli (kosongkan = auto, atau en/ko/ja)"
+        required: false
+        default: ""
+        type: string
+      flip:
+        description: "Balik Video Horizontal (hflip)?"
+        required: false
+        default: false
+        type: boolean
+
+jobs:
+  build-clip:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install FFmpeg & Font
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-dejavu-core
+
+      - name: Cache Faster-Whisper Models
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface
+          key: whisper-cache-small
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run Clip Pipeline
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_KEY }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TG_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TG_CHAT }}
+        run: |
+          FLIP_FLAG=""
+          if [ "${{ inputs.flip }}" = "true" ]; then
+            FLIP_FLAG="--flip"
+          fi
+          python run_clip.py \
+            --url "${{ inputs.url }}" \
+            --start "${{ inputs.start }}" \
+            --end "${{ inputs.end }}" \
+            --title "${{ inputs.title }}" \
+            --lang "${{ inputs.lang }}" \
+            --model "small" \
+            $FLIP_FLAG
+
+      - name: Upload Final Video Artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: music-quote-video
+          path: final_music_quote.mp4
+          if-no-files-found: warn
