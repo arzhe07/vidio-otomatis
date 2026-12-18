@@ -59,30 +59,34 @@ def download_via_cobalt(url: str, out_mp4: str) -> bool:
 
 
 def download_video_and_info(url: str, raw_mp4: str, info_json: str):
+    use_cookies = os.path.exists("cookies.txt") and os.path.getsize("cookies.txt") > 0
     dl_cmd = [
         "yt-dlp",
-        "-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b",
+        "-f", "bv*[height<=1080]+ba/b[height<=1080]/best",
         "--merge-output-format", "mp4",
         "--no-playlist",
         "--write-info-json",
-        "--extractor-args", "youtube:player_client=android,web",
+        "--js-runtimes", "node",
         "-o", "temp_raw.%(ext)s",
     ]
-    if os.path.exists("cookies.txt") and os.path.getsize("cookies.txt") > 0:
+    if use_cookies:
         print("[*] Menggunakan cookies.txt untuk autentikasi YouTube...")
         dl_cmd += ["--cookies", "cookies.txt"]
+    else:
+        dl_cmd += ["--extractor-args", "youtube:player_client=android,web"]
+
     dl_cmd.append(url)
 
     res = run_cmd(dl_cmd, "Download video sumber & metadata YouTube via yt-dlp", check=False)
     if res.returncode == 0 and os.path.exists(raw_mp4):
         return
 
-    print(f"[!] yt-dlp gagal:\n{res.stderr[:500]}")
+    print(f"[!] yt-dlp gagal:\n{res.stderr[:800]}")
     if download_via_cobalt(url, raw_mp4):
         return
 
     print(
-        "[!] Semua metode download YouTube gagal. Pasang YT_COOKIES atau gunakan link langsung/TikTok/IG.",
+        "[!] Semua metode download YouTube gagal. Pastikan YT_COOKIES masih aktif atau gunakan link lain.",
         file=sys.stderr,
     )
     sys.exit(1)
