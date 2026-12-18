@@ -26,9 +26,13 @@ def download_video_and_info(url: str, raw_mp4: str, info_json: str):
         "--merge-output-format", "mp4",
         "--no-playlist",
         "--write-info-json",
+        "--extractor-args", "youtube:player_client=android,web",
         "-o", "temp_raw.%(ext)s",
-        url,
     ]
+    if os.path.exists("cookies.txt") and os.path.getsize("cookies.txt") > 0:
+        print("[*] Menggunakan cookies.txt untuk autentikasi YouTube...")
+        dl_cmd += ["--cookies", "cookies.txt"]
+    dl_cmd.append(url)
     run_cmd(dl_cmd, "Download video sumber & metadata YouTube via yt-dlp")
 
 
@@ -181,7 +185,7 @@ def translate_and_hook(items: list[dict], detected_lang: str, user_title: str):
             "1. Terjemahkan setiap baris lirik ke Bahasa Indonesia yang alami, puitis, dan menyentuh "
             f"(jumlah elemen array `translations` harus SAMA PERSIS {len(orig_lines)}).\n"
             if need_translate
-            else f"1. Karena sudah Bahasa Indonesia, isi `translations` dengan array kosong string sebanyak {len(orig_lines)}.\n"
+            else f"1. Karena sudah Bahasa Indonesia, isi `translations` dengan array string kosong sebanyak {len(orig_lines)}.\n"
         )
         + "2. Buat 1 kalimat judul hook pendek (maksimal 8 kata) yang memancing penonton merenung sesuai makna lirik di atas.\n"
         'Kembalikan HANYA JSON objek: {"hook": "...", "translations": ["...", "..."]}'
@@ -341,18 +345,15 @@ def main():
     download_video_and_info(args.url, raw_mp4, info_json)
     total_dur = get_video_duration(raw_mp4)
 
-    # Mode 1: Manual start/end diisi
     if args.start or args.end:
         trim_video(raw_mp4, args.start, args.end, trimmed_mp4)
         items, detected_lang = transcribe_audio(trimmed_mp4, args.model, args.lang)
     else:
-        # Mode 2: Auto-Clip (Most Replayed YouTube)
         s_auto, e_auto = find_most_replayed_segment(info_json, clip_len=30.0)
         if s_auto is not None and e_auto is not None:
             trim_video(raw_mp4, s_auto, e_auto, trimmed_mp4)
             items, detected_lang = transcribe_audio(trimmed_mp4, args.model, args.lang)
         else:
-            # Mode 3: Fallback Auto-Clip via Gemini dari transkrip penuh
             print("[*] Tidak ada data Most Replayed, beralih ke Fallback Auto-Clip Gemini...")
             full_items, detected_lang = transcribe_audio(raw_mp4, args.model, args.lang)
             s_gem, e_gem = gemini_pick_best_clip(full_items, total_dur)
@@ -360,7 +361,6 @@ def main():
                 trim_video(raw_mp4, s_gem, e_gem, trimmed_mp4)
                 items, detected_lang = transcribe_audio(trimmed_mp4, args.model, detected_lang)
             else:
-                # Jika video sudah pendek (<= 35s) atau fallback gagal, pakai apa adanya
                 trim_video(raw_mp4, "", "", trimmed_mp4)
                 items = full_items
 
