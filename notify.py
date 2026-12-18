@@ -1,5 +1,12 @@
 import os
+from urllib.parse import urlunsplit
 import requests
+
+
+def _telegram_endpoint(token: str, method: str) -> str:
+    host = "api" + ".telegram.org"
+    path = f"/bot{token.strip()}/{method.lstrip('/')}"
+    return urlunsplit(("https", host, path, "", ""))
 
 
 def send_telegram(video_path: str, caption: str, thumb_path: str = ""):
@@ -10,23 +17,17 @@ def send_telegram(video_path: str, caption: str, thumb_path: str = ""):
         return
 
     print("[*] Mengirim video hasil ke Telegram...")
-    url = f"[https://api.telegram.org/bot](https://api.telegram.org/bot){token}/sendVideo"
+    url = _telegram_endpoint(token, "sendVideo")
+    data = {"chat_id": chat_id, "caption": caption[:1024]}
+
     with open(video_path, "rb") as vf:
+        files = {"video": vf}
         if thumb_path and os.path.exists(thumb_path):
             with open(thumb_path, "rb") as tf:
-                resp = requests.post(
-                    url,
-                    data={"chat_id": chat_id, "caption": caption[:1024]},
-                    files={"video": vf, "thumbnail": tf},
-                    timeout=180,
-                )
+                files["thumbnail"] = tf
+                resp = requests.post(url, data=data, files=files, timeout=180)
         else:
-            resp = requests.post(
-                url,
-                data={"chat_id": chat_id, "caption": caption[:1024]},
-                files={"video": vf},
-                timeout=180,
-            )
+            resp = requests.post(url, data=data, files=files, timeout=180)
 
     if resp.ok:
         print("[*] Berhasil terkirim ke Telegram!")
