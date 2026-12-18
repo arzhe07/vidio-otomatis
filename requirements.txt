@@ -2,4 +2,4 @@ yt-dlp
 faster-whisper
 google-genai
 requests
-
+syncedlyrics
