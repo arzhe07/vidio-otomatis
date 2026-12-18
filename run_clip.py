@@ -10,40 +10,86 @@ from google import genai
 from google.genai import types
 
 
-def run_cmd(cmd: list[str], desc: str):
+def run_cmd(cmd: list[str], desc: str, check: bool = True):
     print(f"[*] {desc}...")
     res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.returncode != 0:
+    if check and res.returncode != 0:
         print(f"[!] Gagal: {desc}\nSTDERR:\n{res.stderr}", file=sys.stderr)
         sys.exit(res.returncode)
     return res
 
 
-def download_and_trim(url: str, start: str, end: str, out_mp4: str):
-    raw_mp4 = "temp_raw.mp4"
+def download_video_and_info(url: str, raw_mp4: str, info_json: str):
     dl_cmd = [
         "yt-dlp",
         "-f", "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b",
         "--merge-output-format", "mp4",
         "--no-playlist",
-        "-o", raw_mp4,
+        "--write-info-json",
+        "-o", "temp_raw.%(ext)s",
         url,
     ]
-    run_cmd(dl_cmd, "Download video sumber via yt-dlp")
+    run_cmd(dl_cmd, "Download video sumber & metadata YouTube via yt-dlp")
 
-    trim_cmd = ["ffmpeg", "-y", "-i", raw_mp4]
-    if start:
-        trim_cmd += ["-ss", start]
-    if end:
-        trim_cmd += ["-to", end]
-    trim_cmd += [
+
+def get_video_duration(path: str) -> float:
+    res = run_cmd(
+        [
+            "ffprobe", "-v", "error",
+            "-show_entries", "format=duration",
+            "-of", "default=noprint_wrappers=1:nokey=1",
+            path,
+        ],
+        "Membaca durasi video",
+        check=False,
+    )
+    try:
+        return float(res.stdout.strip())
+    except Exception:
+        return 0.0
+
+
+def find_most_replayed_segment(info_json_path: str, clip_len: float = 30.0):
+    if not os.path.exists(info_json_path):
+        return None, None
+    try:
+        with open(info_json_path, "r", encoding="utf-8") as f:
+            info = json.load(f)
+        heatmap = info.get("heatmap")
+        duration = float(info.get("duration") or 0)
+        if not heatmap or not isinstance(heatmap, list) or duration <= clip_len:
+            return None, None
+
+        peak = max(heatmap, key=lambda x: x.get("value", 0))
+        peak_start = float(peak.get("start_time", 0))
+        peak_end = float(peak.get("end_time", peak_start))
+        peak_mid = (peak_start + peak_end) / 2.0
+
+        start = max(0.0, peak_mid - 10.0)
+        end = start + clip_len
+        if end > duration:
+            end = duration
+            start = max(0.0, end - clip_len)
+
+        print(f"[*] Auto-Clip Heatmap ditemukan! Puncak di {peak_mid:.1f}s -> potong {start:.1f}s s/d {end:.1f}s")
+        return start, end
+    except Exception as e:
+        print(f"[!] Gagal membaca heatmap: {e}")
+        return None, None
+
+
+def trim_video(raw_mp4: str, start: float | str, end: float | str, out_mp4: str):
+    cmd = ["ffmpeg", "-y", "-i", raw_mp4]
+    if start not in ("", None):
+        cmd += ["-ss", str(start)]
+    if end not in ("", None):
+        cmd += ["-to", str(end)]
+    cmd += [
         "-c:v", "libx264", "-preset", "veryfast", "-crf", "22",
         "-c:a", "aac", "-b:a", "192k",
         out_mp4,
     ]
-    run_cmd(trim_cmd, "Memotong durasi klip & normalisasi format")
-    if os.path.exists(raw_mp4):
-        os.remove(raw_mp4)
+    run_cmd(cmd, f"Memotong video ({start or 'awal'} -> {end or 'akhir'})")
 
 
 def transcribe_audio(video_path: str, model_size: str = "small", source_lang: str = ""):
@@ -51,7 +97,7 @@ def transcribe_audio(video_path: str, model_size: str = "small", source_lang: st
     model = WhisperModel(model_size, device="cpu", compute_type="int8")
     kwargs = {
         "beam_size": 5,
-        "vad_filter": False,  # False agar vokal panjang/bernyanyi tidak terpotong
+        "vad_filter": False,
     }
     if source_lang:
         kwargs["language"] = source_lang
@@ -71,50 +117,98 @@ def transcribe_audio(video_path: str, model_size: str = "small", source_lang: st
     return items, info.language
 
 
-def translate_to_id(items: list[dict], detected_lang: str) -> list[dict]:
-    if not items:
-        return items
-    if detected_lang == "id":
-        for it in items:
-            it["id"] = ""
-        return items
-
+def gemini_pick_best_clip(items: list[dict], total_duration: float):
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        print("[!] GEMINI_API_KEY tidak ditemukan. Melewati terjemahan Indonesia.")
-        for it in items:
-            it["id"] = ""
-        return items
+    if not api_key or not items or total_duration <= 35:
+        return None, None
 
     client = genai.Client(api_key=api_key)
-    orig_lines = [it["orig"] for it in items]
-
+    transcript_lines = [
+        f"[{it['start']}s - {it['end']}s] {it['orig']}" for it in items
+    ]
     prompt = (
-        "Terjemahkan setiap baris lirik atau kutipan lagu berikut ke Bahasa Indonesia "
-        "yang alami, puitis, dan menyentuh (bukan terjemahan kaku kata per kata). "
-        "Kembalikan HANYA JSON array berisi string dengan jumlah elemen yang SAMA PERSIS "
-        f"({len(orig_lines)} elemen).\n\n"
-        f"Input:\n{json.dumps(orig_lines, ensure_ascii=False)}"
+        "Berikut transkrip lirik lagu lengkap dengan timestamp. "
+        "Pilih SATU potongan paling menyentuh, puitis, dan bikin merenung "
+        "dengan durasi antara 20 sampai 35 detik. "
+        'Kembalikan HANYA JSON objek seperti: {"start": 15.0, "end": 45.0}\n\n'
+        + "\n".join(transcript_lines)
     )
 
-    for attempt in range(1, 4):
+    for attempt in range(1, 3):
         try:
-            print(f"[*] Menerjemahkan {len(orig_lines)} baris ke Indonesia (percobaan {attempt})...")
+            print(f"[*] Fallback Auto-Clip: meminta Gemini memilih lirik terbaik (percobaan {attempt})...")
             resp = client.models.generate_content(
                 model="gemini-2.5-flash",
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    temperature=0.3,
+                    temperature=0.2,
                 ),
             )
-            translated = json.loads(resp.text)
-            if isinstance(translated, list) and len(translated) == len(items):
-                for it, tr in zip(items, translated):
+            data = json.loads(resp.text)
+            s = max(0.0, float(data.get("start", 0)))
+            e = min(total_duration, float(data.get("end", s + 30)))
+            if 10.0 <= (e - s) <= 50.0:
+                print(f"[*] Gemini memilih klip: {s:.1f}s s/d {e:.1f}s")
+                return s, e
+        except Exception as err:
+            print(f"[!] Error Gemini pick clip: {err}")
+            time.sleep(3 * attempt)
+    return None, None
+
+
+def translate_and_hook(items: list[dict], detected_lang: str, user_title: str):
+    if not items:
+        return items, user_title
+
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        print("[!] GEMINI_API_KEY tidak ditemukan. Melewati terjemahan & auto-hook.")
+        for it in items:
+            it["id"] = ""
+        return items, user_title
+
+    client = genai.Client(api_key=api_key)
+    orig_lines = [it["orig"] for it in items]
+    need_translate = detected_lang != "id"
+
+    prompt = (
+        "Kamu adalah editor konten kutipan musik/renungan untuk TikTok & Reels.\n"
+        f"Diberikan {len(orig_lines)} baris lirik asli:\n"
+        f"{json.dumps(orig_lines, ensure_ascii=False)}\n\n"
+        "Tugas:\n"
+        + (
+            "1. Terjemahkan setiap baris lirik ke Bahasa Indonesia yang alami, puitis, dan menyentuh "
+            f"(jumlah elemen array `translations` harus SAMA PERSIS {len(orig_lines)}).\n"
+            if need_translate
+            else f"1. Karena sudah Bahasa Indonesia, isi `translations` dengan array kosong string sebanyak {len(orig_lines)}.\n"
+        )
+        + "2. Buat 1 kalimat judul hook pendek (maksimal 8 kata) yang memancing penonton merenung sesuai makna lirik di atas.\n"
+        'Kembalikan HANYA JSON objek: {"hook": "...", "translations": ["...", "..."]}'
+    )
+
+    for attempt in range(1, 4):
+        try:
+            print(f"[*] Memproses terjemahan & auto-hook via Gemini (percobaan {attempt})...")
+            resp = client.models.generate_content(
+                model="gemini-2.5-flash",
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.35,
+                ),
+            )
+            data = json.loads(resp.text)
+            hook = str(data.get("hook", "")).strip()
+            translations = data.get("translations", [])
+            if need_translate and isinstance(translations, list) and len(translations) == len(items):
+                for it, tr in zip(items, translations):
                     it["id"] = str(tr).strip()
-                return items
             else:
-                print("[!] Jumlah baris terjemahan tidak sesuai, mengulang...")
+                for it in items:
+                    it["id"] = ""
+            final_title = user_title.strip() or hook
+            return items, final_title
         except Exception as e:
             err = str(e)
             print(f"[!] Error Gemini API: {err}")
@@ -125,7 +219,7 @@ def translate_to_id(items: list[dict], detected_lang: str) -> list[dict]:
 
     for it in items:
         it["id"] = ""
-    return items
+    return items, user_title
 
 
 def fmt_ass_time(sec: float) -> str:
@@ -140,7 +234,7 @@ def fmt_ass_time(sec: float) -> str:
 
 def build_ass(items: list[dict], ass_path: str, title: str = ""):
     header = """[Script Info]
-Title: Dual Subtitle Music Quote
+Title: Reflective Dual Subtitle Music Quote
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
@@ -148,9 +242,9 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Orig,DejaVu Sans,54,&H00FFFFFF,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,2,2,60,60,650,1
-Style: Indo,DejaVu Sans,44,&H0080E5FF,&H000000FF,&H00000000,&H80000000,0,-1,0,0,100,100,0,0,1,3,2,2,60,60,570,1
-Style: Header,DejaVu Sans,36,&H00E0E0E0,&H000000FF,&H00000000,&H80000000,-1,0,0,0,100,100,1,0,1,2,1,8,40,40,220,1
+Style: Orig,DejaVu Sans,52,&H00FFFFFF,&H000000FF,&H00000000,&H90000000,-1,0,0,0,100,100,1,0,1,3,3,2,70,70,670,1
+Style: Indo,DejaVu Sans,44,&H0082E0FF,&H000000FF,&H00000000,&H90000000,0,-1,0,0,100,100,0.5,0,1,2,3,2,70,70,575,1
+Style: Header,DejaVu Sans,38,&H00E8E8E8,&H000000FF,&H00000000,&H90000000,-1,0,0,0,100,100,1,0,1,2,2,8,60,60,210,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -180,14 +274,14 @@ def render_anti_copyright(input_mp4: str, ass_path: str, output_mp4: str, flip: 
     flip_filter = "hflip," if flip else ""
     filter_complex = (
         f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,"
-        f"crop=1080:1920,boxblur=25:5,eq=brightness=-0.28:saturation=0.8[bg];"
-        f"[0:v]{flip_filter}scale=940:-2,"
-        f"eq=contrast=1.08:saturation=0.92:brightness=-0.02,"
-        f"noise=alls=5:allf=t+u[fg];"
-        f"[0:a]showwaves=s=940x110:mode=cline:colors=white@0.85:rate=30[wave];"
-        f"[bg][fg]overlay=(W-w)/2:(H-h)/2-140[v1];"
-        f"[v1][wave]overlay=(W-w)/2:1420[v2];"
-        f"[v2]ass={ass_path}[outv]"
+        f"crop=1080:1920,boxblur=30:6,eq=brightness=-0.35:saturation=0.72:contrast=1.05[bg];"
+        f"[0:v]{flip_filter}scale=920:-2,"
+        f"eq=contrast=1.10:saturation=0.88:brightness=-0.03,"
+        f"noise=alls=6:allf=t+u[fg];"
+        f"[0:a]showwaves=s=880x95:mode=cline:colors=0xFFE082@0.78:rate=30[wave];"
+        f"[bg][fg]overlay=(W-w)/2:(H-h)/2-150[v1];"
+        f"[v1][wave]overlay=(W-w)/2:1430[v2];"
+        f"[v2]vignette=angle=PI/4,ass={ass_path}[outv]"
     )
 
     cmd = [
@@ -202,7 +296,7 @@ def render_anti_copyright(input_mp4: str, ass_path: str, output_mp4: str, flip: 
         "-shortest",
         output_mp4,
     ]
-    run_cmd(cmd, "Render video 9:16 + visual anti-copyright + dual subtitle")
+    run_cmd(cmd, "Render video 9:16 gaya renungan + anti-copyright + dual subtitle")
 
 
 def send_telegram(video_path: str, caption: str):
@@ -229,26 +323,52 @@ def send_telegram(video_path: str, caption: str):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--url", required=True, help="Link video sumber")
-    parser.add_argument("--start", default="", help="Waktu mulai (misal 00:15)")
-    parser.add_argument("--end", default="", help="Waktu selesai (misal 00:45)")
-    parser.add_argument("--title", default="", help="Judul kecil di atas video")
-    parser.add_argument("--lang", default="", help="Kode bahasa asli (misal en, ja, ko)")
+    parser.add_argument("--url", required=True, help="Link video sumber YouTube/dll")
+    parser.add_argument("--start", default="", help="Waktu mulai (opsional, kosong = auto-clip)")
+    parser.add_argument("--end", default="", help="Waktu selesai (opsional, kosong = auto-clip)")
+    parser.add_argument("--title", default="", help="Judul hook (opsional, kosong = auto-hook AI)")
+    parser.add_argument("--lang", default="", help="Kode bahasa asli (kosong = auto)")
     parser.add_argument("--model", default="small", help="Ukuran model Whisper (base/small)")
     parser.add_argument("--flip", action="store_true", help="Balik video horizontal (hflip)")
     args = parser.parse_args()
 
+    raw_mp4 = "temp_raw.mp4"
+    info_json = "temp_raw.info.json"
     trimmed_mp4 = "temp_trimmed.mp4"
     ass_path = "dual_sub.ass"
     output_mp4 = "final_music_quote.mp4"
 
-    download_and_trim(args.url, args.start, args.end, trimmed_mp4)
-    items, detected_lang = transcribe_audio(trimmed_mp4, args.model, args.lang)
-    items = translate_to_id(items, detected_lang)
-    build_ass(items, ass_path, args.title)
+    download_video_and_info(args.url, raw_mp4, info_json)
+    total_dur = get_video_duration(raw_mp4)
+
+    # Mode 1: Manual start/end diisi
+    if args.start or args.end:
+        trim_video(raw_mp4, args.start, args.end, trimmed_mp4)
+        items, detected_lang = transcribe_audio(trimmed_mp4, args.model, args.lang)
+    else:
+        # Mode 2: Auto-Clip (Most Replayed YouTube)
+        s_auto, e_auto = find_most_replayed_segment(info_json, clip_len=30.0)
+        if s_auto is not None and e_auto is not None:
+            trim_video(raw_mp4, s_auto, e_auto, trimmed_mp4)
+            items, detected_lang = transcribe_audio(trimmed_mp4, args.model, args.lang)
+        else:
+            # Mode 3: Fallback Auto-Clip via Gemini dari transkrip penuh
+            print("[*] Tidak ada data Most Replayed, beralih ke Fallback Auto-Clip Gemini...")
+            full_items, detected_lang = transcribe_audio(raw_mp4, args.model, args.lang)
+            s_gem, e_gem = gemini_pick_best_clip(full_items, total_dur)
+            if s_gem is not None and e_gem is not None:
+                trim_video(raw_mp4, s_gem, e_gem, trimmed_mp4)
+                items, detected_lang = transcribe_audio(trimmed_mp4, args.model, detected_lang)
+            else:
+                # Jika video sudah pendek (<= 35s) atau fallback gagal, pakai apa adanya
+                trim_video(raw_mp4, "", "", trimmed_mp4)
+                items = full_items
+
+    items, final_title = translate_and_hook(items, detected_lang, args.title)
+    build_ass(items, ass_path, final_title)
     render_anti_copyright(trimmed_mp4, ass_path, output_mp4, flip=args.flip)
 
-    caption = f"✅ Selesai!\n{args.title or args.url}"
+    caption = f"✅ Selesai!\n{final_title}\n\nSumber: {args.url}"
     send_telegram(output_mp4, caption)
 
 
