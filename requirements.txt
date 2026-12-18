@@ -3,3 +3,5 @@ faster-whisper
 google-genai
 requests
 syncedlyrics
+pillow
+
