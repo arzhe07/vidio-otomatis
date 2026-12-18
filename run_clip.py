@@ -19,6 +19,45 @@ def run_cmd(cmd: list[str], desc: str, check: bool = True):
     return res
 
 
+def download_via_cobalt(url: str, out_mp4: str) -> bool:
+    print("[*] yt-dlp terblokir, mencoba fallback YouTube downloader via Cobalt API...")
+    cobalt_instances = [
+        "https://api.cobalt.tools/",
+    ]
+    headers = {
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "User-Agent": "Mozilla/5.0",
+    }
+    payload = {
+        "url": url,
+        "videoQuality": "720",
+        "filenameStyle": "basic",
+    }
+    for api_url in cobalt_instances:
+        try:
+            resp = requests.post(api_url, json=payload, headers=headers, timeout=30)
+            if not resp.ok:
+                print(f"[!] Cobalt ({api_url}) status {resp.status_code}: {resp.text[:200]}")
+                continue
+            data = resp.json()
+            dl_url = data.get("url")
+            if dl_url:
+                print("[*] Link download didapat dari Cobalt, mengunduh video...")
+                with requests.get(dl_url, stream=True, timeout=180) as r:
+                    r.raise_for_status()
+                    with open(out_mp4, "wb") as f:
+                        for chunk in r.iter_content(chunk_size=1024 * 1024):
+                            if chunk:
+                                f.write(chunk)
+                if os.path.exists(out_mp4) and os.path.getsize(out_mp4) > 10000:
+                    print("[*] Download via Cobalt berhasil!")
+                    return True
+        except Exception as e:
+            print(f"[!] Error Cobalt ({api_url}): {e}")
+    return False
+
+
 def download_video_and_info(url: str, raw_mp4: str, info_json: str):
     dl_cmd = [
         "yt-dlp",
@@ -33,7 +72,20 @@ def download_video_and_info(url: str, raw_mp4: str, info_json: str):
         print("[*] Menggunakan cookies.txt untuk autentikasi YouTube...")
         dl_cmd += ["--cookies", "cookies.txt"]
     dl_cmd.append(url)
-    run_cmd(dl_cmd, "Download video sumber & metadata YouTube via yt-dlp")
+
+    res = run_cmd(dl_cmd, "Download video sumber & metadata YouTube via yt-dlp", check=False)
+    if res.returncode == 0 and os.path.exists(raw_mp4):
+        return
+
+    print(f"[!] yt-dlp gagal:\n{res.stderr[:500]}")
+    if download_via_cobalt(url, raw_mp4):
+        return
+
+    print(
+        "[!] Semua metode download YouTube gagal. Pasang YT_COOKIES atau gunakan link langsung/TikTok/IG.",
+        file=sys.stderr,
+    )
+    sys.exit(1)
 
 
 def get_video_duration(path: str) -> float:
