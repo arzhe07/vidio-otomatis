@@ -1,7 +1,9 @@
 import json
+import math
 import os
 import subprocess
 import sys
+from PIL import Image, ImageDraw, ImageFilter
 
 
 def run_cmd(cmd: list[str], desc: str, check: bool = True):
@@ -108,28 +110,115 @@ def trim_video(raw_mp4: str, start: float | str, end: float | str, out_mp4: str)
     run_cmd(cmd, f"Memotong video ({start or 'awal'} -> {end or 'akhir'})")
 
 
+def _gradient_color(t: float) -> tuple[int, int, int, int]:
+    """Gradasi simpel cyan (#38E8FF) -> violet (#8B6CFF) -> magenta (#FF4FD8)."""
+    t = max(0.0, min(1.0, t))
+    if t < 0.5:
+        k = t * 2.0
+        r = int(56 + (139 - 56) * k)
+        g = int(232 + (108 - 232) * k)
+        b = int(255 + (255 - 255) * k)
+    else:
+        k = (t - 0.5) * 2.0
+        r = int(139 + (255 - 139) * k)
+        g = int(108 + (79 - 108) * k)
+        b = int(255 + (216 - 255) * k)
+    return (r, g, b, 235)
+
+
+def build_cyberpunk_frame_overlay(out_png: str = "cyber_frame.png"):
+    """Frame cyberpunk neon simpel (1080x1920): border gradasi tipis, corner tick, track bar."""
+    w, h = 1080, 1920
+    base = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    glow = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+
+    # Kartu video di tengah (selaras dengan posisi overlay di render_aesthetic_video)
+    box_x0, box_y0, box_x1, box_y1 = 126, 446, 954, 1514
+    radius = 28
+
+    # Gambar border gradasi per segmen
+    draw_b = ImageDraw.Draw(base)
+    draw_g = ImageDraw.Draw(glow)
+    perimeter = 2 * ((box_x1 - box_x0) + (box_y1 - box_y0))
+    steps = 180
+    prev_pt = None
+    for i in range(steps + 1):
+        dist = (i / steps) * perimeter
+        cw, ch = box_x1 - box_x0, box_y1 - box_y0
+        if dist <= cw:
+            x, y = box_x0 + dist, box_y0
+        elif dist <= cw + ch:
+            x, y = box_x1, box_y0 + (dist - cw)
+        elif dist <= 2 * cw + ch:
+            x, y = box_x1 - (dist - cw - ch), box_y1
+        else:
+            x, y = box_x0, box_y1 - (dist - 2 * cw - ch)
+
+        col = _gradient_color(i / steps)
+        if prev_pt is not None:
+            draw_b.line([prev_pt, (x, y)], fill=col, width=4)
+            draw_g.line([prev_pt, (x, y)], fill=(col[0], col[1], col[2], 120), width=14)
+        prev_pt = (x, y)
+
+    # Corner tick minimalis (kiri-atas & kanan-bawah)
+    tick_col = (110, 235, 255, 160)
+    draw_b.line([(box_x0 - 18, box_y0 + 36), (box_x0 - 18, box_y0 - 18), (box_x0 + 36, box_y0 - 18)], fill=tick_col, width=2)
+    draw_b.line([(box_x1 - 36, box_y1 + 18), (box_x1 + 18, box_y1 + 18), (box_x1 + 18, box_y1 - 36)], fill=(255, 90, 210, 160), width=2)
+
+    # Garis panduan luar tipis vertikal + crosshairs kecil
+    guide_col = (140, 200, 255, 45)
+    draw_b.line([(48, 0), (48, h)], fill=guide_col, width=1)
+    draw_b.line([(w - 48, 0), (w - 48, h)], fill=guide_col, width=1)
+    for cy in (56, h - 56):
+        draw_b.line([(40, cy), (56, cy)], fill=(150, 235, 255, 130), width=2)
+        draw_b.line([(48, cy - 8), (48, cy + 8)], fill=(150, 235, 255, 130), width=2)
+        draw_b.line([(w - 56, cy), (w - 40, cy)], fill=(255, 110, 215, 130), width=2)
+        draw_b.line([(w - 48, cy - 8), (w - 48, cy + 8)], fill=(255, 110, 215, 130), width=2)
+
+    # Track bar progress (di bawah kartu, sebelum subtitle)
+    track_y = 1554
+    draw_b.rounded_rectangle([190, track_y - 2, 890, track_y + 2], radius=2, fill=(255, 255, 255, 55))
+
+    glow = glow.filter(ImageFilter.GaussianBlur(radius=10))
+    out = Image.alpha_composite(glow, base)
+    # Potong bagian dalam kartu agar tengah tetap transparan bersih
+    mask = Image.new("L", (w, h), 255)
+    md = ImageDraw.Draw(mask)
+    md.rounded_rectangle([box_x0 + 2, box_y0 + 2, box_x1 - 2, box_y1 - 2], radius=max(4, radius - 2), fill=0)
+    out_alpha = Image.composite(out.split()[3], Image.new("L", (w, h), 0), mask)
+    out.putalpha(out_alpha)
+    out.save(out_png)
+    return out_png
+
+
 def render_aesthetic_video(input_mp4: str, ass_path: str, output_mp4: str, flip: bool = False):
     dur = max(1.0, get_video_duration(input_mp4))
     flip_filter = "hflip," if flip else ""
+    overlay_png = build_cyberpunk_frame_overlay("cyber_frame.png")
 
+    # Background gelap bernuansa cyberpunk + kartu tengah + frame neon simpel + scrubber berjalan + subtitle
     filter_complex = (
         f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,"
-        f"crop=1080:1920,boxblur=36:8,eq=brightness=-0.38:saturation=0.65:contrast=1.04[bg];"
+        f"crop=1080:1920,boxblur=40:8,"
+        f"colorbalance=rs=-0.12:gs=-0.04:bs=0.22:rm=0.06:gm=-0.05:bm=0.16,"
+        f"eq=brightness=-0.42:saturation=0.82:contrast=1.08[bg];"
         f"[0:v]{flip_filter}crop=iw*0.86:ih*0.86:iw*0.07:ih*0.07,"
-        f"scale=940:-2,"
-        f"eq=contrast=1.07:saturation=0.88:brightness=-0.04,"
-        f"noise=alls=4:allf=t+u,"
-        f"pad=iw+8:ih+8:4:4:color=white@0.14[fg];"
-        f"[bg][fg]overlay=(W-w)/2:(H-h)/2-90[v1];"
-        f"[v1]vignette=angle=PI/3.8,"
-        f"drawbox=x=120:y=1735:w=840:h=2:color=white@0.20:t=fill,"
-        f"drawbox=x=120:y=1735:w='840*min(t/{dur:.2f},1)':h=2:color=white@0.88:t=fill,"
+        f"scale=824:1064:force_original_aspect_ratio=decrease,"
+        f"pad=824:1064:(ow-iw)/2:(oh-ih)/2:color=0x0b0d17,"
+        f"eq=contrast=1.08:saturation=0.95:brightness=-0.02,"
+        f"noise=alls=3:allf=t+u[fg];"
+        f"[1:v]format=rgba[frame];"
+        f"[bg][fg]overlay=128:448[v1];"
+        f"[v1][frame]overlay=0:0[v2];"
+        f"[v2]drawbox=x=190:y=1552:w='700*min(t/{dur:.2f},1)':h=4:color=0x5CEEFF@0.95:t=fill,"
+        f"vignette=angle=PI/4.2,"
         f"ass={ass_path}[outv]"
     )
 
     cmd = [
         "ffmpeg", "-y",
         "-i", input_mp4,
+        "-i", overlay_png,
         "-filter_complex", filter_complex,
         "-map", "[outv]",
         "-map", "0:a",
@@ -139,7 +228,7 @@ def render_aesthetic_video(input_mp4: str, ass_path: str, output_mp4: str, flip:
         "-shortest",
         output_mp4,
     ]
-    run_cmd(cmd, "Render video 9:16 frame aesthetic + hapus watermark + subtitle")
+    run_cmd(cmd, "Render video 9:16 frame cyberpunk neon simpel + subtitle")
 
 
 def apply_black_thumbnail(video_mp4: str, thumb_jpg: str = "black_thumb.jpg"):
