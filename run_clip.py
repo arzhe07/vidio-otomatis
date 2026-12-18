@@ -92,6 +92,17 @@ def download_video_and_info(url: str, raw_mp4: str, info_json: str):
     sys.exit(1)
 
 
+def get_video_title_from_info(info_json_path: str) -> str:
+    if not os.path.exists(info_json_path):
+        return ""
+    try:
+        with open(info_json_path, "r", encoding="utf-8") as f:
+            info = json.load(f)
+        return str(info.get("title") or "").strip()
+    except Exception:
+        return ""
+
+
 def get_video_duration(path: str) -> float:
     res = run_cmd(
         [
@@ -217,56 +228,76 @@ def gemini_pick_best_clip(items: list[dict], total_duration: float):
     return None, None
 
 
-def translate_and_hook(items: list[dict], detected_lang: str, user_title: str):
+def fix_lyrics_translate_and_hook(
+    items: list[dict],
+    detected_lang: str,
+    user_title: str,
+    video_title: str = "",
+):
     if not items:
         return items, user_title
 
     api_key = os.environ.get("GEMINI_API_KEY", "").strip()
     if not api_key:
-        print("[!] GEMINI_API_KEY tidak ditemukan. Melewati terjemahan & auto-hook.")
+        print("[!] GEMINI_API_KEY tidak ditemukan. Melewati koreksi lirik, terjemahan & auto-hook.")
         for it in items:
             it["id"] = ""
         return items, user_title
 
     client = genai.Client(api_key=api_key)
-    orig_lines = [it["orig"] for it in items]
+    raw_lines = [it["orig"] for it in items]
     need_translate = detected_lang != "id"
 
     prompt = (
         "Kamu adalah editor konten kutipan musik/renungan untuk TikTok & Reels.\n"
-        f"Diberikan {len(orig_lines)} baris lirik asli:\n"
-        f"{json.dumps(orig_lines, ensure_ascii=False)}\n\n"
+        f"Judul video sumber (untuk referensi lagu): {video_title or 'Tidak diketahui'}\n"
+        f"Bahasa terdeteksi: {detected_lang}\n"
+        f"Berikut {len(raw_lines)} baris hasil transkripsi audio (bisa mengandung salah dengar karena musik):\n"
+        f"{json.dumps(raw_lines, ensure_ascii=False)}\n\n"
         "Tugas:\n"
+        "1. Koreksi setiap baris menjadi LIRIK ASLI yang benar sesuai lagu dan ejaan bahasa aslinya. "
+        f"Masukkan ke array `original_lyrics` dengan jumlah elemen SAMA PERSIS ({len(raw_lines)} elemen).\n"
         + (
-            "1. Terjemahkan setiap baris lirik ke Bahasa Indonesia yang alami, puitis, dan menyentuh "
-            f"(jumlah elemen array `translations` harus SAMA PERSIS {len(orig_lines)}).\n"
+            "2. Karena bahasa bukan Bahasa Indonesia, terjemahkan setiap baris lirik asli yang sudah dikoreksi "
+            "ke Bahasa Indonesia yang alami, puitis, dan menyentuh (membuat pembaca merenung). "
+            f"Masukkan ke array `translations` dengan jumlah elemen SAMA PERSIS ({len(raw_lines)} elemen).\n"
             if need_translate
-            else f"1. Karena sudah Bahasa Indonesia, isi `translations` dengan array string kosong sebanyak {len(orig_lines)}.\n"
+            else f"2. Karena sudah Bahasa Indonesia, isi `translations` dengan array string kosong sebanyak {len(raw_lines)}.\n"
         )
-        + "2. Buat 1 kalimat judul hook pendek (maksimal 8 kata) yang memancing penonton merenung sesuai makna lirik di atas.\n"
-        'Kembalikan HANYA JSON objek: {"hook": "...", "translations": ["...", "..."]}'
+        + "3. Buat 1 kalimat judul hook pendek (maksimal 8 kata) yang memancing penonton merenung sesuai makna lirik di atas.\n"
+        'Kembalikan HANYA JSON objek:\n'
+        '{"hook": "...", "original_lyrics": ["...", "..."], "translations": ["...", "..."]}'
     )
 
     for attempt in range(1, 4):
         try:
-            print(f"[*] Memproses terjemahan & auto-hook via Gemini (percobaan {attempt})...")
+            print(f"[*] Mengoreksi lirik asli, menerjemahkan & membuat hook via Gemini (percobaan {attempt})...")
             resp = client.models.generate_content(
                 model="gemini-2.5-flash",
                 contents=prompt,
                 config=types.GenerateContentConfig(
                     response_mime_type="application/json",
-                    temperature=0.35,
+                    temperature=0.3,
                 ),
             )
             data = json.loads(resp.text)
             hook = str(data.get("hook", "")).strip()
+            orig_fixed = data.get("original_lyrics", [])
             translations = data.get("translations", [])
+
+            if isinstance(orig_fixed, list) and len(orig_fixed) == len(items):
+                for it, fixed_line in zip(items, orig_fixed):
+                    txt = str(fixed_line).strip()
+                    if txt:
+                        it["orig"] = txt
+
             if need_translate and isinstance(translations, list) and len(translations) == len(items):
                 for it, tr in zip(items, translations):
                     it["id"] = str(tr).strip()
             else:
                 for it in items:
                     it["id"] = ""
+
             final_title = user_title.strip() or hook
             return items, final_title
         except Exception as e:
@@ -302,9 +333,9 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Orig,DejaVu Sans,52,&H00FFFFFF,&H000000FF,&H00000000,&H90000000,-1,0,0,0,100,100,1,0,1,3,3,2,70,70,670,1
-Style: Indo,DejaVu Sans,44,&H0082E0FF,&H000000FF,&H00000000,&H90000000,0,-1,0,0,100,100,0.5,0,1,2,3,2,70,70,575,1
-Style: Header,DejaVu Sans,38,&H00E8E8E8,&H000000FF,&H00000000,&H90000000,-1,0,0,0,100,100,1,0,1,2,2,8,60,60,210,1
+Style: Orig,DejaVu Sans,50,&H00FFFFFF,&H000000FF,&H00000000,&H90000000,-1,0,0,0,100,100,1,0,1,3,3,2,80,80,615,1
+Style: Indo,DejaVu Sans,42,&H0082E0FF,&H000000FF,&H00000000,&H90000000,0,-1,0,0,100,100,0.5,0,1,2,3,2,80,80,530,1
+Style: Header,DejaVu Sans,38,&H00E8E8E8,&H000000FF,&H00000000,&H90000000,-1,0,0,0,100,100,1,0,1,2,2,8,70,70,210,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -331,17 +362,31 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
 
 def render_anti_copyright(input_mp4: str, ass_path: str, output_mp4: str, flip: bool = False):
+    dur = max(1.0, get_video_duration(input_mp4))
     flip_filter = "hflip," if flip else ""
     filter_complex = (
+        # 1. Background blur gelap hangat (moody)
         f"[0:v]scale=1080:1920:force_original_aspect_ratio=increase,"
-        f"crop=1080:1920,boxblur=30:6,eq=brightness=-0.35:saturation=0.72:contrast=1.05[bg];"
-        f"[0:v]{flip_filter}scale=920:-2,"
+        f"crop=1080:1920,boxblur=30:6,eq=brightness=-0.38:saturation=0.68:contrast=1.06[bg];"
+        # 2. Kartu video tengah + color grading sinematik + film grain tipis + bingkai emas halus
+        f"[0:v]{flip_filter}scale=900:-2,"
         f"eq=contrast=1.10:saturation=0.88:brightness=-0.03,"
-        f"noise=alls=6:allf=t+u[fg];"
-        f"[0:a]showwaves=s=880x95:mode=cline:colors=0xFFE082@0.78:rate=30[wave];"
-        f"[bg][fg]overlay=(W-w)/2:(H-h)/2-150[v1];"
-        f"[v1][wave]overlay=(W-w)/2:1430[v2];"
-        f"[v2]vignette=angle=PI/4,ass={ass_path}[outv]"
+        f"noise=alls=6:allf=t+u,"
+        f"pad=iw+12:ih+12:6:6:color=0xFFE082@0.45[fg];"
+        # 3. Audio waveform lembut di bagian bawah
+        f"[0:a]showwaves=s=860x85:mode=cline:colors=0xFFE082@0.82:rate=30[wave];"
+        # 4. Gabungkan background + kartu video tengah
+        f"[bg][fg]overlay=(W-w)/2:(H-h)/2-180[v1];"
+        # 5. Dark glass panel di area subtitle & garis aksen header
+        f"[v1]drawbox=x=70:y=1180:w=940:h=250:color=black@0.35:t=fill,"
+        f"drawbox=x=380:y=290:w=320:h=3:color=0xFFE082@0.65:t=fill,"
+        # 6. Progress bar berjalan otomatis sesuai durasi klip
+        f"drawbox=x=110:y=1475:w=860:h=5:color=white@0.20:t=fill,"
+        f"drawbox=x=110:y=1475:w='860*min(t/{dur:.2f},1)':h=5:color=0xFFE082@0.95:t=fill[v2];"
+        # 7. Tempel waveform di bawah progress bar
+        f"[v2][wave]overlay=(W-w)/2:1515[v3];"
+        # 8. Vignette sinematik + bakar dual subtitle
+        f"[v3]vignette=angle=PI/4,ass={ass_path}[outv]"
     )
 
     cmd = [
@@ -356,7 +401,7 @@ def render_anti_copyright(input_mp4: str, ass_path: str, output_mp4: str, flip: 
         "-shortest",
         output_mp4,
     ]
-    run_cmd(cmd, "Render video 9:16 gaya renungan + anti-copyright + dual subtitle")
+    run_cmd(cmd, "Render video 9:16 gaya pemutar musik sinematik + anti-copyright + dual subtitle")
 
 
 def send_telegram(video_path: str, caption: str):
@@ -399,6 +444,7 @@ def main():
     output_mp4 = "final_music_quote.mp4"
 
     download_video_and_info(args.url, raw_mp4, info_json)
+    video_title = get_video_title_from_info(info_json)
     total_dur = get_video_duration(raw_mp4)
 
     if args.start or args.end:
@@ -420,7 +466,9 @@ def main():
                 trim_video(raw_mp4, "", "", trimmed_mp4)
                 items = full_items
 
-    items, final_title = translate_and_hook(items, detected_lang, args.title)
+    items, final_title = fix_lyrics_translate_and_hook(
+        items, detected_lang, args.title, video_title=video_title
+    )
     build_ass(items, ass_path, final_title)
     render_anti_copyright(trimmed_mp4, ass_path, output_mp4, flip=args.flip)
 
