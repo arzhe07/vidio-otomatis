@@ -1,5 +1,5 @@
 ASS_HEADER = """[Script Info]
-Title: Clean Aesthetic Dual Subtitle
+Title: Cyberpunk Minimal Dual Subtitle
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
@@ -7,10 +7,10 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: HeaderArtist,DejaVu Sans,24,&H40E8E8E8,&H000000FF,&H80000000,&H40000000,0,0,0,0,100,100,3.0,0,1,0.8,1,8,80,80,145,1
-Style: HeaderTitle,DejaVu Serif,38,&H10FFFFFF,&H000000FF,&H80000000,&H40000000,0,0,0,0,100,100,0.8,0,1,1.0,1,8,80,80,185,1
-Style: Orig,DejaVu Sans,44,&H00FFFFFF,&H000000FF,&H70000000,&H50000000,-1,0,0,0,100,100,0.3,0,1,1.0,2,2,90,90,375,1
-Style: Indo,DejaVu Sans,38,&H00C0DFF0,&H000000FF,&H70000000,&H50000000,0,-1,0,0,100,100,0.2,0,1,1.0,2,2,90,90,300,1
+Style: HeaderArtist,DejaVu Sans,34,&H18FFE86E,&H000000FF,&H80000000,&H40000000,-1,0,0,0,100,100,6.0,0,1,1.0,1,8,80,80,155,1
+Style: HeaderTitle,DejaVu Serif,42,&H10E6F7FF,&H000000FF,&H80000000,&H40000000,0,1,0,0,100,100,0.6,0,1,1.0,1,8,80,80,208,1
+Style: Orig,DejaVu Sans,44,&H00FFFFFF,&H000000FF,&H70000000,&H50000000,-1,0,0,0,100,100,0.3,0,1,1.0,2,2,90,90,265,1
+Style: Indo,DejaVu Sans,38,&H00C8F0FF,&H000000FF,&H70000000,&H50000000,0,-1,0,0,100,100,0.2,0,1,1.0,2,2,90,90,195,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
