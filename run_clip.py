@@ -51,37 +51,82 @@ def download_video_and_info(url: str, raw_mp4: str, info_json: str):
     sys.exit(1)
 
 
-def get_video_title_from_info(info_json_path: str) -> str:
+def get_meta_from_info(info_json_path: str) -> tuple[str, str]:
     if not os.path.exists(info_json_path):
-        return ""
+        return "", ""
     try:
         with open(info_json_path, "r", encoding="utf-8") as f:
             info = json.load(f)
-        return str(info.get("title") or "").strip()
+        title = str(info.get("track") or info.get("title") or "").strip()
+        artist = str(info.get("artist") or info.get("uploader") or info.get("channel") or "").strip()
+        return title, artist
     except Exception:
-        return ""
+        return "", ""
 
 
-def clean_song_query(video_title: str) -> str:
-    q = re.sub(r"\[.*?\]|\(.*?\)", " ", video_title)
-    junk = [
-        r"\bofficial\s*(music)?\s*video\b",
-        r"\blyrics?\b",
-        r"\bhd\b|\b4k\b|\bmv\b|\blive\b|\bcover\b",
-        r"\bshort[s]?\b|\bft\.?\b|\bfeat\.?\b",
-    ]
-    for pat in junk:
-        q = re.sub(pat, " ", q, flags=re.IGNORECASE)
-    q = re.sub(r"\s+", " ", q).strip(" -|")
-    return q
+def parse_ai_json(raw_text: str) -> dict:
+    cleaned = raw_text.strip()
+    if cleaned.startswith("```"):
+        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
+        cleaned = re.sub(r"\s*```$", "", cleaned)
+    return json.loads(cleaned)
+
+
+def call_gemini_json(prompt: str) -> dict | None:
+    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
+    if not api_key:
+        print("[!] GEMINI_API_KEY kosong, melewati Gemini.")
+        return None
+    client = genai.Client(api_key=api_key)
+    for attempt in range(1, 4):
+        try:
+            print(f"[*] Memproses via Gemini (percobaan {attempt})...")
+            resp = client.models.generate_content(
+                model="gemini-3.5-flash-lite",
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    response_mime_type="application/json",
+                    temperature=0.2,
+                ),
+            )
+            return parse_ai_json(resp.text or "")
+        except Exception as e:
+            print(f"[!] Gemini error (percobaan {attempt}): {e}")
+            time.sleep(2 * attempt)
+    return None
+
+
+def auto_detect_song(whisper_items: list[dict], raw_title: str, raw_artist: str) -> tuple[str, str]:
+    """Deteksi otomatis penyanyi asli & judul lagu asli dari lirik + metadata."""
+    sample_lyrics = " / ".join(it["orig"] for it in whisper_items[:10])
+    prompt = (
+        "Identifikasi NAMA PENYANYI ASLI dan JUDUL LAGU ASLI dari petunjuk berikut "
+        "(ini bisa berupa video cover atau potongan lagu):\n"
+        f"- Judul video YouTube: {raw_title or '-'}\n"
+        f"- Channel/Uploader: {raw_artist or '-'}\n"
+        f"- Potongan lirik yang terdengar: {sample_lyrics or '-'}\n\n"
+        "JANGAN terjemahkan nama penyanyi atau judul lagu.\n"
+        'Balas HANYA JSON: {"artist": "...", "song_title": "..."}'
+    )
+    data = call_gemini_json(prompt)
+    if data:
+        artist = str(data.get("artist") or raw_artist).strip()
+        title = str(data.get("song_title") or raw_title).strip()
+        print(f"[*] Auto-Detect Lagu: {artist} — {title}")
+        return title, artist
+    return raw_title, raw_artist
 
 
 def fetch_official_lrc(song_query: str) -> list[dict]:
     if not syncedlyrics or not song_query:
         return []
-    print(f"[*] Mencari lirik asli tersinkronisasi untuk: '{song_query}'...")
+    print(f"[*] Mencari lirik asli (Musixmatch/Lrclib/NetEase) untuk: '{song_query}'...")
     try:
-        lrc_text = syncedlyrics.search(song_query, synced_only=True)
+        lrc_text = syncedlyrics.search(
+            song_query,
+            synced_only=True,
+            providers=["Musixmatch", "Lrclib", "NetEase"],
+        )
         if not lrc_text:
             return []
         pattern = re.compile(r"\[(\d+):(\d+(?:\.\d+)?)\](.*)")
@@ -185,7 +230,7 @@ def trim_video(raw_mp4: str, start: float | str, end: float | str, out_mp4: str)
 
 
 def transcribe_audio(video_path: str, model_size: str = "small", source_lang: str = ""):
-    print(f"[*] Fallback transkripsi Faster-Whisper ({model_size})...")
+    print(f"[*] Transkripsi audio Faster-Whisper ({model_size})...")
     model = WhisperModel(model_size, device="cpu", compute_type="int8")
     kwargs = {"beam_size": 5, "vad_filter": False}
     if source_lang:
@@ -207,75 +252,50 @@ def transcribe_audio(video_path: str, model_size: str = "small", source_lang: st
     return items, info.language
 
 
-def parse_ai_json(raw_text: str) -> dict:
-    cleaned = raw_text.strip()
-    if cleaned.startswith("```"):
-        cleaned = re.sub(r"^```(?:json)?\s*", "", cleaned)
-        cleaned = re.sub(r"\s*```$", "", cleaned)
-    return json.loads(cleaned)
-
-
-def translate_with_gemini(prompt: str) -> dict | None:
-    api_key = os.environ.get("GEMINI_API_KEY", "").strip()
-    if not api_key:
-        print("[!] GEMINI_API_KEY kosong, melewati Gemini.")
-        return None
-    client = genai.Client(api_key=api_key)
-    for attempt in range(1, 4):
-        try:
-            print(f"[*] Menerjemahkan via Gemini (percobaan {attempt})...")
-            resp = client.models.generate_content(
-                model="gemini-3.5-flash-lite",
-                contents=prompt,
-                config=types.GenerateContentConfig(
-                    response_mime_type="application/json",
-                    temperature=0.25,
-                ),
-            )
-            return parse_ai_json(resp.text or "")
-        except Exception as e:
-            print(f"[!] Gemini error (percobaan {attempt}): {e}")
-            time.sleep(2 * attempt)
-    return None
-
-
-def apply_translation_and_hook(items: list[dict], detected_lang: str, user_title: str, video_title: str):
+def fix_lyrics_and_translate(
+    items: list[dict],
+    detected_lang: str,
+    song_title: str,
+    artist: str,
+    used_lrc: bool,
+):
     if not items:
-        return items, user_title
+        return items
 
     orig_lines = [it["orig"] for it in items]
     need_translate = detected_lang != "id"
 
     prompt = (
-        "Kamu penerjemah lirik lagu profesional untuk penonton Indonesia.\n"
-        f"Judul lagu/video: {video_title or '-'}\n"
+        "Kamu adalah editor lirik musik profesional.\n"
+        f"Lagu: {artist} - {song_title}\n"
         f"Bahasa sumber: {detected_lang}\n"
-        f"Baris lirik asli ({len(orig_lines)} baris):\n"
+        f"Sumber lirik: {'LRC resmi' if used_lrc else 'Transkripsi audio (koreksi kata salah dengar)'}\n"
+        f"Baris lirik ({len(orig_lines)} baris):\n"
         f"{json.dumps(orig_lines, ensure_ascii=False)}\n\n"
         "Tugas:\n"
+        "1. Pastikan setiap baris lirik asli (`orig`) akurat sesuai lagu.\n"
         + (
-            "1. Terjemahkan setiap baris ke Bahasa Indonesia yang MUDAH DIMENGERTI orang Indonesia, "
-            "natural, puitis, dan menyentuh (simpan di array `translations` dengan jumlah elemen SAMA PERSIS).\n"
+            "2. Terjemahkan setiap baris ke Bahasa Indonesia yang natural, mudah dimengerti, dan menyentuh (`id`).\n"
             if need_translate
-            else "1. Karena sudah Bahasa Indonesia, isi `translations` dengan array string kosong sejumlah baris.\n"
+            else "2. Karena sudah Bahasa Indonesia, isi `id` dengan string kosong.\n"
         )
-        + "2. Buat 1 kalimat judul hook pendek (maks 7 kata) yang elegan & bikin merenung (simpan di `hook`).\n"
-        'Balas HANYA JSON: {"hook": "...", "translations": ["...", "..."]}'
+        + 'Balas HANYA JSON: {"lines": [{"orig": "...", "id": "..."}]}'
     )
 
-    data = translate_with_gemini(prompt)
+    data = call_gemini_json(prompt)
     if data:
-        hook = str(data.get("hook", "")).strip()
-        trs = data.get("translations", [])
-        if need_translate and isinstance(trs, list):
+        out_lines = data.get("lines", [])
+        if isinstance(out_lines, list):
             for i, it in enumerate(items):
-                if i < len(trs):
-                    it["id"] = str(trs[i]).strip()
-            print("[*] Terjemahan Bahasa Indonesia berhasil diterapkan!")
-        return items, (user_title.strip() or hook)
-
-    print("[!] PERINGATAN: Gemini gagal menerjemahkan.")
-    return items, user_title
+                if i < len(out_lines) and isinstance(out_lines[i], dict):
+                    fixed_orig = str(out_lines[i].get("orig") or "").strip()
+                    tr_id = str(out_lines[i].get("id") or "").strip()
+                    if fixed_orig:
+                        it["orig"] = fixed_orig
+                    if need_translate:
+                        it["id"] = tr_id
+        print("[*] Koreksi lirik & terjemahan selesai!")
+    return items
 
 
 def fmt_ass_time(sec: float) -> str:
@@ -288,9 +308,9 @@ def fmt_ass_time(sec: float) -> str:
     return f"{h}:{m:02d}:{s:02d}.{cs:02d}"
 
 
-def build_ass(items: list[dict], ass_path: str, title: str = ""):
+def build_ass(items: list[dict], ass_path: str, song_title: str = "", artist: str = ""):
     header = """[Script Info]
-Title: Aesthetic Dual Subtitle
+Title: Clean Aesthetic Dual Subtitle
 ScriptType: v4.00+
 PlayResX: 1080
 PlayResY: 1920
@@ -298,19 +318,24 @@ WrapStyle: 0
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Orig,DejaVu Sans,46,&H00FFFFFF,&H000000FF,&H70000000,&H50000000,-1,0,0,0,100,100,0.4,0,1,1.2,2,2,85,85,375,1
-Style: Indo,DejaVu Sans,38,&H00C8E6F5,&H000000FF,&H70000000,&H50000000,0,-1,0,0,100,100,0.2,0,1,1.0,2,2,85,85,295,1
-Style: Header,DejaVu Sans,32,&H28FFFFFF,&H000000FF,&H70000000,&H50000000,0,0,0,0,100,100,1.4,0,1,1.0,1,8,85,85,180,1
+Style: HeaderArtist,DejaVu Sans,24,&H40E8E8E8,&H000000FF,&H80000000,&H40000000,0,0,0,0,100,100,3.0,0,1,0.8,1,8,80,80,145,1
+Style: HeaderTitle,DejaVu Serif,38,&H10FFFFFF,&H000000FF,&H80000000,&H40000000,0,0,0,0,100,100,0.8,0,1,1.0,1,8,80,80,185,1
+Style: Orig,DejaVu Sans,44,&H00FFFFFF,&H000000FF,&H70000000,&H50000000,-1,0,0,0,100,100,0.3,0,1,1.0,2,2,90,90,375,1
+Style: Indo,DejaVu Sans,36,&H00C0DFF0,&H000000FF,&H70000000,&H50000000,0,-1,0,0,100,100,0.2,0,1,0.9,2,2,90,90,300,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     lines = [header]
 
-    if title and items:
+    if items:
         end_all = fmt_ass_time(max(it["end"] for it in items) + 1.0)
-        safe_title = title.replace("{", "").replace("}", "")
-        lines.append(f"Dialogue: 0,0:00:00.00,{end_all},Header,,0,0,0,,{safe_title}")
+        if artist:
+            safe_artist = artist.upper().replace("{", "").replace("}", "")
+            lines.append(f"Dialogue: 0,0:00:00.00,{end_all},HeaderArtist,,0,0,0,,{safe_artist}")
+        if song_title:
+            safe_title = song_title.replace("{", "").replace("}", "")
+            lines.append(f"Dialogue: 0,0:00:00.00,{end_all},HeaderTitle,,0,0,0,,{safe_title}")
 
     for it in items:
         s = fmt_ass_time(it["start"])
@@ -323,7 +348,7 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 
     with open(ass_path, "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
-    print(f"[*] File dual subtitle dibuat: {ass_path}")
+    print(f"[*] File dual subtitle elegan dibuat: {ass_path}")
 
 
 def render_aesthetic_video(input_mp4: str, ass_path: str, output_mp4: str, flip: bool = False):
@@ -360,7 +385,38 @@ def render_aesthetic_video(input_mp4: str, ass_path: str, output_mp4: str, flip:
     run_cmd(cmd, "Render video 9:16 frame aesthetic + hapus watermark + dual subtitle")
 
 
-def send_telegram(video_path: str, caption: str):
+def apply_black_thumbnail(video_mp4: str, thumb_jpg: str = "black_thumb.jpg"):
+    # 1. Buat gambar hitam polos 1080x1920
+    run_cmd(
+        [
+            "ffmpeg", "-y",
+            "-f", "lavfi", "-i", "color=c=black:s=1080x1920:d=1",
+            "-frames:v", "1",
+            thumb_jpg,
+        ],
+        "Membuat thumbnail hitam polos",
+    )
+
+    # 2. Sematkan thumbnail hitam sebagai cover MP4 (attached_pic) tanpa re-encode video
+    temp_out = "temp_with_thumb.mp4"
+    res = run_cmd(
+        [
+            "ffmpeg", "-y",
+            "-i", video_mp4,
+            "-i", thumb_jpg,
+            "-map", "0", "-map", "1",
+            "-c", "copy",
+            "-disposition:v:1", "attached_pic",
+            temp_out,
+        ],
+        "Menyematkan thumbnail hitam polos ke file MP4",
+        check=False,
+    )
+    if res.returncode == 0 and os.path.exists(temp_out):
+        os.replace(temp_out, video_mp4)
+
+
+def send_telegram(video_path: str, caption: str, thumb_path: str = ""):
     token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat_id:
@@ -371,12 +427,21 @@ def send_telegram(video_path: str, caption: str):
     base = "https://" + "api.telegram.org"
     url = f"{base}/bot{token}/sendVideo"
     with open(video_path, "rb") as vf:
-        resp = requests.post(
-            url,
-            data={"chat_id": chat_id, "caption": caption[:1024]},
-            files={"video": vf},
-            timeout=180,
-        )
+        if thumb_path and os.path.exists(thumb_path):
+            with open(thumb_path, "rb") as tf:
+                resp = requests.post(
+                    url,
+                    data={"chat_id": chat_id, "caption": caption[:1024]},
+                    files={"video": vf, "thumbnail": tf},
+                    timeout=180,
+                )
+        else:
+            resp = requests.post(
+                url,
+                data={"chat_id": chat_id, "caption": caption[:1024]},
+                files={"video": vf},
+                timeout=180,
+            )
     if resp.ok:
         print("[*] Berhasil terkirim ke Telegram!")
     else:
@@ -386,9 +451,9 @@ def send_telegram(video_path: str, caption: str):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", required=True, help="Link video sumber YouTube/dll")
-    parser.add_argument("--start", default="", help="Waktu mulai (opsional, kosong = auto-clip)")
-    parser.add_argument("--end", default="", help="Waktu selesai (opsional, kosong = auto-clip)")
-    parser.add_argument("--title", default="", help="Judul hook (opsional, kosong = auto-hook AI)")
+    parser.add_argument("--start", default="", help="Waktu mulai (opsional)")
+    parser.add_argument("--end", default="", help="Waktu selesai (opsional)")
+    parser.add_argument("--title", default="", help="Judul lagu (opsional, kosong = auto-detect)")
     parser.add_argument("--lang", default="", help="Kode bahasa asli (kosong = auto)")
     parser.add_argument("--model", default="small", help="Ukuran model Whisper (base/small)")
     parser.add_argument("--flip", action="store_true", help="Balik video horizontal (hflip)")
@@ -399,10 +464,10 @@ def main():
     trimmed_mp4 = "temp_trimmed.mp4"
     ass_path = "dual_sub.ass"
     output_mp4 = "final_music_quote.mp4"
+    thumb_jpg = "black_thumb.jpg"
 
     download_video_and_info(args.url, raw_mp4, info_json)
-    video_title = get_video_title_from_info(info_json)
-    song_query = clean_song_query(video_title)
+    raw_title, raw_artist = get_meta_from_info(info_json)
     total_dur = get_video_duration(raw_mp4)
 
     if args.start or args.end:
@@ -424,21 +489,39 @@ def main():
             clip_start_sec, clip_end_sec = 0.0, min(total_dur, 35.0)
             trim_video(raw_mp4, clip_start_sec, clip_end_sec, trimmed_mp4)
 
-    official_lrc = fetch_official_lrc(song_query)
-    items = slice_lrc_for_clip(official_lrc, clip_start_sec, clip_end_sec) if official_lrc else []
-    detected_lang = args.lang or "auto"
+    # 1. Transkrip cepat dulu untuk bahan deteksi lagu otomatis
+    whisper_items, detected_lang = transcribe_audio(trimmed_mp4, args.model, args.lang)
 
-    if not items:
-        print("[*] Lirik asli tidak ditemukan di rentang ini, beralih ke Faster-Whisper...")
-        items, detected_lang = transcribe_audio(trimmed_mp4, args.model, args.lang)
+    # 2. Auto-detect penyanyi asli & judul lagu asli (tanpa perlu ketik manual)
+    if args.title.strip():
+        song_title, artist = args.title.strip(), raw_artist
+    else:
+        song_title, artist = auto_detect_song(whisper_items, raw_title, raw_artist)
 
-    items, final_title = apply_translation_and_hook(items, detected_lang, args.title, video_title)
+    # 3. Cari lirik resmi (Musixmatch/Lrclib/NetEase) pakai hasil auto-detect
+    search_query = f"{artist} {song_title}".strip()
+    official_lrc = fetch_official_lrc(search_query)
+    lrc_sliced = slice_lrc_for_clip(official_lrc, clip_start_sec, clip_end_sec) if official_lrc else []
 
-    build_ass(items, ass_path, final_title)
+    if lrc_sliced:
+        items = lrc_sliced
+        used_lrc = True
+    else:
+        print("[*] Lirik resmi tidak ketemu di rentang klip, memakai Whisper + koreksi Gemini.")
+        items = whisper_items
+        used_lrc = False
+
+    # 4. Koreksi lirik & terjemahkan ke Bahasa Indonesia
+    items = fix_lyrics_and_translate(items, detected_lang, song_title, artist, used_lrc)
+
+    # 5. Build ASS & render video 9:16 elegan
+    build_ass(items, ass_path, song_title=song_title, artist=artist)
     render_aesthetic_video(trimmed_mp4, ass_path, output_mp4, flip=args.flip)
 
-    caption = f"✅ Selesai!\n{final_title}\n\nSumber: {args.url}"
-    send_telegram(output_mp4, caption)
+    # 6. Pasang thumbnail hitam polos ke MP4 & kirim ke Telegram
+    apply_black_thumbnail(output_mp4, thumb_jpg)
+    caption = f"✅ {artist} — {song_title}\n\nSumber: {args.url}"
+    send_telegram(output_mp4, caption, thumb_path=thumb_jpg)
 
 
 if __name__ == "__main__":
