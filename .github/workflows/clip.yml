@@ -64,7 +64,6 @@ jobs:
       - name: Run Clip Pipeline
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_KEY }}
-          KIMI_API_KEY: ${{ secrets.KIMI_API_KEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TG_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TG_CHAT }}
           YT_COOKIES: ${{ secrets.YT_COOKIES }}
